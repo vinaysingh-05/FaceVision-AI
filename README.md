@@ -249,6 +249,8 @@ uvicorn app:app --host 0.0.0.0 --port 8000
 ```
 
 Open the interactive API docs at [http://localhost:8000/docs](http://localhost:8000/docs).
+If port `8000` is already in use, start Uvicorn with `--port 8001` and use
+[http://localhost:8001/docs](http://localhost:8001/docs) instead.
 
 ### Run with Docker
 
@@ -275,6 +277,14 @@ docker compose down
 | `WebSocket` | `/ws/live` | Stream webcam frames and receive predictions |
 
 Image uploads are limited to 10 MB and video uploads to 50 MB. Use `/docs` to try the endpoints and inspect request/response schemas.
+
+### Local smoke test
+
+The local API was checked with the root, health, model-info, and docs routes, plus
+a single-image `POST /predict`. Each returned HTTP 200, and `/health` reported
+the model as loaded. Port `8001` was used because port `8000` was occupied.
+This confirms a local smoke test only; it does not establish prediction
+accuracy, general performance, or successful cloud deployment.
 
 ## Deployment
 
