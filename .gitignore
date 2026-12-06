@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+ENV/
+env/
+
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+
+# Model artifacts are loaded from Hugging Face during deployment
+backend/model/*.keras
+backend/model/*.h5
+backend/model/*.hdf5
+backend/model/*.weights.h5
+
+# Notebook and operating system files
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db

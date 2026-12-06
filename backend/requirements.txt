@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+python-multipart
+tensorflow
+numpy
+pillow
+opencv-python-headless<5
+huggingface_hub
+pydantic

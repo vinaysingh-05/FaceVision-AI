@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: facevision-api
+    runtime: docker
+    plan: standard
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: KERAS_BACKEND
+        value: tensorflow
