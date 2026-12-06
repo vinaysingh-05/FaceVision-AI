@@ -280,7 +280,9 @@ Image uploads are limited to 10 MB and video uploads to 50 MB. Use `/docs` to tr
 
 `render.yaml` is configured to build the root `Dockerfile`, expose the API health check at `/health`, and use the Hugging Face-hosted model. Connect the GitHub repository to Render and deploy it as a Blueprint.
 
-The Blueprint selects Render's **Standard** plan because TensorFlow plus the model may exceed the Free plan's memory. This plan is paid; review Render's current pricing before deploying. The configuration is provided, but the service has not been deployed from this repository.
+The Blueprint selects Render's **Standard** plan because TensorFlow plus the model may exceed the Free plan's memory. The Render environment also disables CUDA and limits TensorFlow/OpenMP thread pools to one thread to reduce CPU-only startup and inference overhead. These settings do not change model weights or prediction logic, but can reduce throughput.
+
+The model artifact is about **225.5 MiB on disk** before TensorFlow loads its runtime, model tensors, and inference buffers. These optimizations are not a guarantee that the service will fit in a **512 MiB** instance. This plan is paid; review Render's current pricing and confirm that the live service is using the configured **Standard** plan. The configuration is provided, but the service has not been deployed from this repository.
 
 <details>
 <summary>Deployment architecture</summary>

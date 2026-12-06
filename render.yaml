@@ -9,3 +9,11 @@ services:
     envVars:
       - key: KERAS_BACKEND
         value: tensorflow
+      - key: CUDA_VISIBLE_DEVICES
+        value: "-1"
+      - key: TF_NUM_INTRAOP_THREADS
+        value: "1"
+      - key: TF_NUM_INTEROP_THREADS
+        value: "1"
+      - key: OMP_NUM_THREADS
+        value: "1"
