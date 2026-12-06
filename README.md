@@ -36,7 +36,7 @@ FaceVision AI detects and crops a face, then uses one shared ResNet50 model to e
 - **Gender** — binary probability mapped to Male/Female dataset labels.
 - **Ethnicity** — one of five UTKFace dataset labels.
 
-The backend downloads `facevision_model.keras` from [Hugging Face](https://huggingface.co/vinayk2005/FaceVision-AI) at startup. The model accepts `224 × 224 × 3` RGB images and returns three outputs: age `(None, 1)`, gender `(None, 1)`, and ethnicity probabilities `(None, 5)`.
+The backend downloads `facevision_v2_lite.tflite` from [Hugging Face](https://huggingface.co/vinayk2005/FaceVision-AI) at startup and runs it with LiteRT. The input is `224 × 224 × 3`; outputs are age `(None, 1)`, gender `(None, 1)`, and ethnicity probabilities `(None, 5)`. The original Keras model remains hosted separately.
 
 ## How it works
 
@@ -165,11 +165,11 @@ The severe miss rate for `Others` and the difference in gender recall are import
 <details>
 <summary>Model hosting, API status, and deployment notes</summary>
 
-- The selected V2 artifact is hosted as `facevision_model.keras` in the [Hugging Face model repository](https://huggingface.co/vinayk2005/FaceVision-AI). The backend downloads it during application startup and loads it without compiling.
+- The original V2 artifact remains hosted as `facevision_model.keras`; the API uses `facevision_v2_lite.tflite` from the same [Hugging Face model repository](https://huggingface.co/vinayk2005/FaceVision-AI).
 - The model input is `(None, 224, 224, 3)`. Its output shapes are `(None, 1)` for age, `(None, 1)` for gender, and `(None, 5)` for ethnicity.
+- Inference uses LiteRT and NumPy ResNet50 preprocessing. TensorFlow is not installed for API inference.
 - Image, video, live-frame, and WebSocket routes are present in `backend/app.py`. Video inference samples frames; its documented default is 1 FPS.
-- Video/live per-frame batching and thread-pool processing have been added, but latency and prediction parity have not been benchmarked.
-- Docker and Render configuration files are included. The Render Blueprint uses a paid Standard plan; cloud deployment has not been performed from this repository.
+- Docker and Render configuration files are included. The Render Blueprint targets the Free plan; a capped local Docker test passed, but a live Render deployment has not yet been verified.
 
 </details>
 
@@ -280,19 +280,19 @@ Image uploads are limited to 10 MB and video uploads to 50 MB. Use `/docs` to tr
 
 ### Local smoke test
 
-The local API was checked with the root, health, model-info, and docs routes, plus
-a single-image `POST /predict`. Each returned HTTP 200, and `/health` reported
-the model as loaded. Port `8001` was used because port `8000` was occupied.
-This confirms a local smoke test only; it does not establish prediction
-accuracy, general performance, or successful cloud deployment.
+The LiteRT Docker image was run with a hard 512 MiB memory limit. Startup
+completed, `/health` reported the model loaded, and one image upload to
+`POST /predict` returned HTTP 200. Docker reported 107 MiB after startup and
+114.3 MiB after that prediction; the container cgroup high-water mark was
+142.9 MiB. This local smoke test does not guarantee the same memory use on
+Render or establish model accuracy; the LiteRT export can also differ
+numerically from the original Keras model.
 
 ## Deployment
 
-`render.yaml` is configured to build the root `Dockerfile`, expose the API health check at `/health`, and use the Hugging Face-hosted model. Connect the GitHub repository to Render and deploy it as a Blueprint.
+`render.yaml` is configured for Render's **Free** plan, builds the root `Dockerfile`, exposes `/health`, and downloads the LiteRT model from Hugging Face during startup. Set `HF_TOKEN` in Render only if the model repository becomes private; the current repository is public.
 
-The Blueprint selects Render's **Standard** plan because TensorFlow plus the model may exceed the Free plan's memory. The Render environment also disables CUDA and limits TensorFlow/OpenMP thread pools to one thread to reduce CPU-only startup and inference overhead. These settings do not change model weights or prediction logic, but can reduce throughput.
-
-The model artifact is about **225.5 MiB on disk** before TensorFlow loads its runtime, model tensors, and inference buffers. These optimizations are not a guarantee that the service will fit in a **512 MiB** instance. This plan is paid; review Render's current pricing and confirm that the live service is using the configured **Standard** plan. The configuration is provided, but the service has not been deployed from this repository.
+The API uses `facevision_v2_lite.tflite` (about **24 MiB**) and no longer installs TensorFlow. In a local Docker container capped at **512 MiB**, the cgroup high-water mark was **142.9 MiB** during startup and a prediction smoke test. Render has not been deployed from this repository, so confirm startup and memory in the Render logs after deployment.
 
 <details>
 <summary>Deployment architecture</summary>

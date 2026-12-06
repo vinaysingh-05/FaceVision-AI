@@ -1526,13 +1526,14 @@ Here is the complete technical workflow of FaceVision AI:
 
 ---
 
-# Current Implementation Status (December 6, 2026)
+# Current Implementation Status (December 7, 2026)
 
-- The backend loads `facevision_model.keras` from `vinayk2005/FaceVision-AI` during FastAPI startup.
-- The `/predict` preprocessing follows the notebook pipeline: EXIF correction, largest-face detection and crop with 15% padding, resize to 224 × 224, and ResNet50 `preprocess_input`.
+- The backend loads `facevision_v2_lite.tflite` from `vinayk2005/FaceVision-AI` during FastAPI startup using LiteRT. The original `.keras` model remains unchanged.
+- The `/predict` preprocessing follows the notebook pipeline: EXIF correction, largest-face detection and crop with 15% padding, resize to 224 × 224, and NumPy Caffe-style ResNet50 preprocessing.
 - The image, video, live-frame, and WebSocket API routes are implemented in `backend/app.py`.
-- Video/live inference was updated to batch detected faces per frame and run blocking processing in a thread pool. This optimization has not been benchmarked or checked for output parity yet.
+- Video/live inference uses the LiteRT interpreter and serializes access to its shared interpreter instance.
 - Root deployment files include `Dockerfile`, `docker-compose.yml`, `render.yaml`, `requirements.txt`, and `.dockerignore`. Render is configured for Docker and the `/health` endpoint; the cloud service has not been deployed.
-- The Render service uses the Standard plan because the TensorFlow runtime and model may exceed the Free plan's memory. Deployment can incur charges.
+- `render.yaml` targets Render Free. A local Docker test under a 512 MiB limit loaded the model and completed one `/predict` request; this is not a measurement from Render itself.
+- LiteRT predictions may differ numerically from the original Keras model. A one-image smoke test preserved gender and ethnicity classes, but rounded age and confidence values differed; no accuracy-equivalence claim is made.
 - The Hugging Face model repository declares the MIT license. The root `LICENSE` file contains the MIT terms.
 - Metrics in the training sections describe the recorded notebook evaluation; they are not a guarantee of accuracy on every image or population.

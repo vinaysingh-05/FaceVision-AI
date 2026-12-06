@@ -2,21 +2,20 @@
 
 ## Summary
 
-The original model is preserved. No changes were made to `backend/app.py`,
-`backend/requirements.txt`, prediction preprocessing, API routes, or response
-schemas.
+The original Keras model remains unchanged. The FastAPI backend now loads
+`facevision_v2_lite.tflite` through LiteRT and no longer imports TensorFlow.
+Existing routes and response schemas are retained.
 
-The original model has not been shown to fit Render Free's 512 MiB limit. On
-this Windows workstation, loading the original model produced a measured peak
-working set of 872.51 MiB in the conversion run. A separate live process
-snapshot during original-model inference reached approximately 514 MiB. These
-are workstation measurements, not Render measurements, but they do not support
-claiming that the original model fits in 512 MiB.
+The LiteRT Docker image built successfully and completed startup and one
+`POST /predict` inside a local container capped at 512 MiB. Docker reported
+107 MiB after startup and 114.3 MiB after the request. The container's
+`memory.peak` was 142.9 MiB. This is a local container smoke test, not a
+Render measurement.
 
-An experimental FP16-weight copy was generated separately. Its file size is
-much smaller, but prediction equivalence could not be completed within the
-available test runtime. It is therefore **not approved for deployment** and is
-not wired into the API.
+One identical test image produced the same gender and ethnicity classes, but
+the rounded age and confidence scores differed from the original Keras API.
+This confirms the converted model is not numerically identical; no general
+accuracy-equivalence claim is made.
 
 ## Inspected model and backend
 
@@ -29,17 +28,20 @@ not wired into the API.
 | Input shape | `(None, 224, 224, 3)` |
 | Output shapes | Age `(None, 1)`, gender `(None, 1)`, ethnicity `(None, 5)` |
 | Parameter count | 24,836,743 |
-| Backend loading | One model loaded in FastAPI lifespan with `compile=False` |
-| Render blueprint | Currently declares `plan: standard`, not Free |
+| Original backend loading | One model loaded in FastAPI lifespan with `compile=False` |
+| LiteRT artifact | `facevision_v2_lite.tflite`, 25,204,952 bytes (about 24.03 MiB) |
+| LiteRT input | Float32 `(1, 224, 224, 3)`, dynamic batch dimension |
+| LiteRT output tensor order | Gender, age, ethnicity; backend maps to the existing age/gender/ethnicity order |
+| Render blueprint | Now declares `plan: free` |
 
 The local source file's SHA-256 matches the Hugging Face LFS object for
 `vinayk2005/FaceVision-AI/facevision_model.keras`, confirming that the
 experiments used the deployed repository artifact despite its different local
 filename.
 
-The FastAPI code already avoids loading optimizer/training state (`compile=False`)
-and keeps one global model instance. There was no evidence that duplicate model
-loading or compilation is the root cause.
+The original `.keras` artifact remains available in the Hugging Face repository.
+The API uses the separate LiteRT file. `HF_TOKEN` is optional while the model
+repository remains public.
 
 ## Experiments
 
@@ -56,6 +58,34 @@ sampled peak; timings vary between runs. The benchmark script's original-model
 multi-image run and a one-image run did not finish in a practical time, so no
 complete latency or repeated-inference peak report is available. The process
 was stopped; no completed benchmark JSON was produced.
+
+### LiteRT deployment test
+
+| Test | Result |
+|---|---:|
+| Docker image build with LiteRT dependencies | Passed |
+| Container memory limit | 512 MiB |
+| Memory reported after startup | 107 MiB |
+| Memory reported after one `/predict` request | 114.3 MiB |
+| Container cgroup high-water mark (`memory.peak`) | 142.9 MiB |
+| `/health` after startup | HTTP 200; model loaded |
+| `/predict` | HTTP 200 |
+| Batch-2 direct interpreter check | Output shapes `(2,1)`, `(2,1)`, `(2,5)` |
+
+This is a local Docker cgroup measurement, not a measurement from Render.
+Monitor a Render deployment for cold-start and peak memory.
+
+The OpenCV dependency is constrained to `opencv-python-headless<5`. An
+unconstrained build installed OpenCV 5.1, where `cv2.CascadeClassifier` was
+missing and the API failed at import. OpenCV 4.14 built and ran successfully.
+
+### LiteRT output comparison
+
+On one included test screenshot, the original Keras API returned age `81.0`,
+gender confidence `0.9507`, and ethnicity confidence `0.8516`; LiteRT returned
+age `82.0`, gender confidence `0.9617`, and ethnicity confidence `0.8134`.
+The gender and ethnicity classes matched on this input. This one-image smoke
+test is not a representative accuracy evaluation.
 
 ### FP16 candidate
 
@@ -77,40 +107,31 @@ The runtime emitted a oneDNN warning that FP16 is supported only with AVX-512
 and otherwise falls back to Eigen where available. This means a smaller file
 does not establish lower runtime memory or faster CPU inference.
 
-### Prediction comparison
+### Separate FP16 Keras experiment
 
-The comparison script was run on one included V1 prediction screenshot with
-one repeat. It did not finish within more than ten minutes and was stopped.
-Consequently, there are no measured age, gender-probability, or
-ethnicity-probability differences, no class-parity result, and no acceptable
-equivalence claim. The included screenshots are model-output images rather
-than held-out source photos, so even a parity test on them would not establish
-accuracy.
+The separate `facevision_model_fp16.keras` experiment is not used by the API.
+Its original-versus-FP16 comparison did not finish within the available test
+runtime, so it remains unapproved and should not be deployed.
 
 ## Conclusion and deployment guidance
 
-- **Render Free (512 MiB): not verified and not realistically supported by the
-  available measurements.** Original-model load alone exceeded 512 MiB in the
-  local measurement. Render's actual container/cgroup memory must be tested
-  separately for a definitive deployment measurement.
-- **FP16 candidate: experimental only.** Its smaller file is not proof of
-  smaller peak RAM, unchanged predictions, or improved CPU latency. Do not
-  point the API at it until equivalence and target-container memory tests pass.
-- **Recommended safe action:** retain the current backend and original model;
-  use a Render plan with memory above the measured requirement, or continue
-  optimization only with representative held-out images and tests on the
-  actual Render runtime.
-- The repository's current `render.yaml` already selects `standard`; this work
-  did not change that deployment setting.
+- **Render Free:** the current LiteRT image passes a local 512 MiB container
+  smoke test, so it is a plausible Free-tier candidate. Actual Render cold
+  start, peak memory, and health checks remain unverified.
+- **Prediction fidelity:** output shapes, labels, and response schema are
+  preserved, but one sample showed a one-year rounded age change and different
+  confidence values. Test representative held-out images before claiming
+  unchanged prediction quality.
+- **Original Keras model:** do not use it for the Render Free deployment; its
+  local loading/inference measurements exceeded or approached 512 MiB.
+- The repository's `render.yaml` now selects the Free plan.
 
 ## Validation status
 
-- Diagnostic, conversion, comparison, and benchmark scripts passed syntax
-  parsing and their command-line help checks before the final converter
-  adjustment.
-- The final FP16 conversion completed and verified matching parameter count
-  and model input/output shapes.
-- Original-versus-candidate prediction comparison: **incomplete**.
-- Completed original-versus-candidate latency and target-container RAM
-  benchmark: **unavailable**.
+- `python -m py_compile backend/app.py`: passed.
+- Import check: passed; `ai_edge_litert.interpreter.Interpreter` imports and
+  TensorFlow is not imported by the updated app.
+- Docker build and local 512 MiB startup/health/prediction test: passed.
+- Dynamic batch inference check: passed for batch size 2.
+- Full accuracy evaluation and actual Render deployment: **not performed**.
 - Original model SHA-256 remained unchanged.

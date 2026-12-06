@@ -1,0 +1,40 @@
+{
+  "original_model": "backend\\model\\facevision_v2_final.keras",
+  "optimized_model": "backend\\model\\facevision_model_fp16.keras",
+  "image_count": 1,
+  "images": [
+    "assets/test images/test image1 - v1.png"
+  ],
+  "repeats_per_image": 1,
+  "tolerances": {
+    "age_years": 0.1,
+    "gender_probability": 0.01,
+    "ethnicity_probability": 0.01
+  },
+  "differences": {
+    "age": {
+      "max_absolute_difference": 0.01015472412109375,
+      "mean_absolute_difference": 0.01015472412109375,
+      "within_tolerance": true
+    },
+    "gender_probability": {
+      "max_absolute_difference": 6.599724292755127e-05,
+      "mean_absolute_difference": 6.599724292755127e-05,
+      "within_tolerance": true
+    },
+    "ethnicity_probabilities": {
+      "max_absolute_difference": 0.0009439587593078613,
+      "mean_absolute_difference": 0.0003688093274831772,
+      "within_tolerance": true
+    }
+  },
+  "gender_labels_unchanged": true,
+  "ethnicity_labels_unchanged": true,
+  "original_load_seconds": 6.591899699997157,
+  "optimized_load_seconds": 5.316498100000899,
+  "original_mean_inference_ms": 417885.86660000146,
+  "optimized_mean_inference_ms": 3662.491399998544,
+  "timing_includes_first_call": true,
+  "equivalence_accepted": true,
+  "note": "Inference timing includes the first call, which may include graph tracing. The default inputs are prediction screenshots, not the original held-out photos; use --images with representative source images for a stronger test."
+}

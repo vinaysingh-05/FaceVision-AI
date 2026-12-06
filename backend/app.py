@@ -4,29 +4,17 @@ import tempfile
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Optional
-
-# Memory optimization
-os.environ["KERAS_BACKEND"] = "tensorflow"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
-
-os.environ["TF_NUM_INTRAOP_THREADS"] = "1"
-os.environ["TF_NUM_INTEROP_THREADS"] = "1"
-os.environ["OMP_NUM_THREADS"] = "1"
 
 import cv2
 import numpy as np
-import tensorflow as tf
-
-# Limit TensorFlow CPU threads
-tf.config.threading.set_intra_op_parallelism_threads(1)
-tf.config.threading.set_inter_op_parallelism_threads(1)
+from ai_edge_litert.interpreter import Interpreter
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 from fastapi import FastAPI, UploadFile, File, HTTPException, status, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
-from tensorflow.keras.applications.resnet50 import preprocess_input
 
 
 # --------------------------------------------------
@@ -37,6 +25,10 @@ IMG_SIZE = 224
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
 MAX_VIDEO_SIZE = 50 * 1024 * 1024  # 50 MB for video uploads
 MAX_IMAGE_PIXELS = 20_000_000
+
+HF_REPO_ID = "vinayk2005/FaceVision-AI"
+HF_FILENAME = "facevision_v2_lite.tflite"
+HF_TOKEN = os.getenv("HF_TOKEN", None)
 
 ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP"}
 ALLOWED_VIDEO_TYPES = {"video/mp4", "video/avi", "video/quicktime", "video/webm", "video/x-matroska"}
@@ -70,7 +62,9 @@ FACE_CASCADE = cv2.CascadeClassifier(
 # 2. GLOBAL MODEL
 # --------------------------------------------------
 
-model: Optional[tf.keras.Model] = None
+interpreter: Optional[Interpreter] = None
+interpreter_lock = Lock()
+TFLITE_OUTPUT_ORDER = (1, 0, 2)
 
 
 # --------------------------------------------------
@@ -133,26 +127,53 @@ class VideoPredictionResponse(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    global model
+    global interpreter
 
     try:
-        logger.info("Loading FaceVision AI model from Hugging Face.")
+        logger.info("Loading FaceVision AI LiteRT model.")
         from huggingface_hub import hf_hub_download
 
-        model_path = hf_hub_download(
-            repo_id="vinayk2005/FaceVision-AI",
-            filename="facevision_model.keras",
-        )
-        model = tf.keras.models.load_model(model_path, compile=False)
-        logger.info("FaceVision AI model loaded successfully.")
+        local_model_path = Path(__file__).resolve().parent / "model" / HF_FILENAME
+        if local_model_path.is_file():
+            model_path = local_model_path
+            logger.info("Using local LiteRT model at %s.", model_path)
+        else:
+            model_path = hf_hub_download(
+                repo_id=HF_REPO_ID,
+                filename=HF_FILENAME,
+                token=HF_TOKEN,
+            )
+
+        loaded_interpreter = Interpreter(model_path=str(model_path), num_threads=1)
+        loaded_interpreter.allocate_tensors()
+
+        input_details = loaded_interpreter.get_input_details()
+        output_details = loaded_interpreter.get_output_details()
+        if len(input_details) != 1:
+            raise RuntimeError("LiteRT model must have exactly one input.")
+        input_detail = input_details[0]
+        if tuple(input_detail["shape"][1:]) != (IMG_SIZE, IMG_SIZE, 3):
+            raise RuntimeError(
+                f"Unexpected LiteRT input shape: {tuple(input_detail['shape'])}"
+            )
+        if input_detail["dtype"] != np.float32:
+            raise RuntimeError(
+                f"Expected float32 LiteRT input, found {input_detail['dtype']}."
+            )
+        if len(output_details) != 3:
+            raise RuntimeError("LiteRT model must have exactly three outputs.")
+        if sorted(int(detail["shape"][-1]) for detail in output_details) != [1, 1, 5]:
+            raise RuntimeError("LiteRT model output shapes do not match age, gender, ethnicity.")
+
+        interpreter = loaded_interpreter
+        logger.info("FaceVision AI LiteRT model loaded successfully.")
     except Exception:
-        logger.exception("Failed to load model from Hugging Face.")
+        logger.exception("Failed to load LiteRT model.")
         raise
 
     try:
         yield
     finally:
-        model = None
         logger.info("FaceVision AI API shutting down.")
 
 
@@ -177,16 +198,61 @@ app = FastAPI(
 
 def check_model():
 
-    if model is None:
+    if interpreter is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Prediction model is currently unavailable."
         )
 
 
+def run_inference(images: np.ndarray) -> list[np.ndarray]:
+    current_interpreter = interpreter
+    if current_interpreter is None:
+        raise RuntimeError("Prediction interpreter is unavailable.")
+
+    image_batch = np.asarray(images, dtype=np.float32)
+    if image_batch.ndim != 4 or tuple(image_batch.shape[1:]) != (IMG_SIZE, IMG_SIZE, 3):
+        raise ValueError(f"Unexpected inference input shape: {image_batch.shape}")
+
+    with interpreter_lock:
+        input_detail = current_interpreter.get_input_details()[0]
+        if tuple(int(value) for value in input_detail["shape"]) != image_batch.shape:
+            current_interpreter.resize_tensor_input(
+                input_detail["index"],
+                image_batch.shape,
+                strict=True,
+            )
+            current_interpreter.allocate_tensors()
+            input_detail = current_interpreter.get_input_details()[0]
+
+        current_interpreter.set_tensor(
+            input_detail["index"],
+            image_batch.astype(input_detail["dtype"], copy=False),
+        )
+        current_interpreter.invoke()
+        raw_outputs = [
+            current_interpreter.get_tensor(detail["index"])
+            for detail in current_interpreter.get_output_details()
+        ]
+
+    if len(raw_outputs) != len(TFLITE_OUTPUT_ORDER):
+        raise ValueError("LiteRT model must return exactly three outputs.")
+
+    # This exported model exposes gender, age, then ethnicity tensors.
+    return [raw_outputs[index] for index in TFLITE_OUTPUT_ORDER]
+
+
 # --------------------------------------------------
 # 7. IMAGE VALIDATION AND PREPROCESSING
 # --------------------------------------------------
+
+def resnet50_preprocess_input(x: np.ndarray) -> np.ndarray:
+    x = x[..., ::-1].copy().astype(np.float32)
+    x[..., 0] -= 103.939
+    x[..., 1] -= 116.779
+    x[..., 2] -= 123.68
+    return x
+
 
 def preprocess_image(image_bytes: bytes):
 
@@ -254,7 +320,7 @@ def preprocess_image(image_bytes: bytes):
         )
 
         # ResNet50 preprocessing
-        image_array = preprocess_input(image_array)
+        image_array = resnet50_preprocess_input(image_array)
 
         # Add batch dimension
         image_array = np.expand_dims(
@@ -373,14 +439,14 @@ def detect_and_predict_frame(bgr_frame: np.ndarray) -> list[dict]:
 
         # Preprocess for ResNet50
         img_array = np.asarray(face_resized, dtype=np.float32)
-        img_array = preprocess_input(img_array)
+        img_array = resnet50_preprocess_input(img_array)
         face_inputs.append(img_array)
         boxes.append([int(x), int(y), int(w), int(h)])
 
     if not face_inputs:
         return []
 
-    predictions = model(np.stack(face_inputs, axis=0), training=False)
+    predictions = run_inference(np.stack(face_inputs, axis=0))
     ages, gender_scores, ethnicity_predictions = validate_predictions(predictions)
 
     results = []
@@ -485,7 +551,7 @@ def health():
 
     return {
         "api_status": "Running",
-        "model_status": "Loaded" if model is not None else "Not Loaded"
+        "model_status": "Loaded" if interpreter is not None else "Not Loaded"
     }
 
 
@@ -508,7 +574,7 @@ def model_info():
             "Gender",
             "Ethnicity"
         ],
-        "model_loaded": model is not None
+        "model_loaded": interpreter is not None
     }
 
 
@@ -560,9 +626,8 @@ async def predict(
 
         # Generate predictions
         predictions = await run_in_threadpool(
-            model,
+            run_inference,
             image_array,
-            training=False
         )
 
         # Validate model outputs
@@ -742,7 +807,7 @@ async def websocket_live_stream(websocket: WebSocket):
     """
     await websocket.accept()
 
-    if model is None:
+    if interpreter is None:
         await websocket.send_json({"success": False, "error": "Model not loaded."})
         await websocket.close()
         return

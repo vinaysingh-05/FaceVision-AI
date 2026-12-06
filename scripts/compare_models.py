@@ -28,7 +28,6 @@ def run_model(model_path: Path, image_batches, repeats: int):
     if len(model.outputs) != 3:
         raise ValueError(f"Expected three outputs in {model_path}")
 
-    infer(model, image_batches[0])
     predictions = [[], [], []]
     durations = []
     for image_batch in image_batches:
@@ -163,8 +162,10 @@ def main() -> int:
         "optimized_mean_inference_ms": (
             1000 * sum(optimized_durations) / len(optimized_durations)
         ),
+        "timing_includes_first_call": True,
         "equivalence_accepted": equivalent,
         "note": (
+            "Inference timing includes the first call, which may include graph tracing. "
             "The default inputs are prediction screenshots, not the original held-out "
             "photos; use --images with representative source images for a stronger test."
         ),
